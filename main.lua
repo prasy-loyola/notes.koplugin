@@ -40,6 +40,7 @@ local T = ffiutil.template
 ---@field auto_save boolean save to the current folder a few seconds after each change, on suspend and on close
 ---@field pen_width integer in pixels, the eraser three times as wide
 ---@field black_ink boolean black pen instead of red, for black and white screens
+---@field fast_refresh boolean fast refresh while drawing, the stroke refreshed again when it ends
 
 -- Seconds after the last change before an auto-save
 local AUTO_SAVE_DELAY = 5
@@ -72,6 +73,7 @@ function Notes:init()
   self.notesWidget.useFingerAsEraser = self.config.use_finger_as_eraser
   self.notesWidget.penWidth = self.config.pen_width
   self.notesWidget.blackInk = self.config.black_ink
+  self.notesWidget.fastRefresh = self.config.fast_refresh
   self.auto_save_callback = function() self:autoSave() end
   self.notesWidget.onModified = function() self:scheduleAutoSave() end
   self.notesWidget.beforePageChange = function() self:autoSave() end
@@ -353,6 +355,16 @@ function Notes:addToMainMenu(menu_items)
             end,
           },
           {
+            text = _("Fast refresh while drawing"),
+            help_text = _("Refresh the screen faster while drawing, at a lower quality, and refresh the whole stroke again when the pen or finger lifts."),
+            checked_func = function() return self.config.fast_refresh end,
+            callback = function()
+              self.config.fast_refresh = not self.config.fast_refresh
+              self.notesWidget.fastRefresh = self.config.fast_refresh
+              self:saveSetting()
+            end,
+          },
+          {
             text = _("Finger input"),
             checked_func = function() return self.config.finger_input_enabled end,
             check_callback_updates_menu = true,
@@ -390,6 +402,7 @@ function Notes:readSetting()
     auto_save = false,
     pen_width = 3,
     black_ink = false,
+    fast_refresh = false,
   })
   if n_settings.data.notes.finger_input_enabled == nil then
     n_settings.data.notes.finger_input_enabled = true

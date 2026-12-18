@@ -275,11 +275,10 @@ function NotesWidget:touchEventListener(tEvent, hook_params)
     self:keepForUndo(tEvent.x, tEvent.y, tEvent.x, tEvent.y)
     bb:paintRectRGB32(tEvent.x, tEvent.y, self.brushSize, self.brushSize, self.penColor);
   else
-    minX, minY = math.min(tEvent.x, prevTEvent.x), math.min(tEvent.y, prevTEvent.y)
-    maxX, maxY = math.max(tEvent.x, prevTEvent.x), math.max(tEvent.y, prevTEvent.y)
-
     -- Same contact, same tool: the same stroke, joined whatever the time between the two events
     if tEvent.id == prevTEvent.id and tEvent.toolType == prevTEvent.toolType then
+      minX, minY = math.min(tEvent.x, prevTEvent.x), math.min(tEvent.y, prevTEvent.y)
+      maxX, maxY = math.max(tEvent.x, prevTEvent.x), math.max(tEvent.y, prevTEvent.y)
       self:interPolate(prevTEvent, tEvent);
     else
       self:keepForUndo(tEvent.x, tEvent.y, tEvent.x, tEvent.y)
@@ -304,7 +303,15 @@ function NotesWidget:touchEventListener(tEvent, hook_params)
   screenCoords.w = screenCoords.w + (self.brushSize * 2)
   screenCoords.h = screenCoords.h + (self.brushSize * 2)
 
-  self:setDirty(screenCoords)
+  if self.fastRefresh then
+    -- A quick low quality refresh while drawing, the whole stroke refreshed again when it ends
+    self.strokeArea = self.strokeArea and self.strokeArea:combine(screenCoords) or screenCoords
+    UIManager:setDirty(self, function()
+      return "fast", screenCoords
+    end)
+  else
+    self:setDirty(screenCoords)
+  end
 end
 
 ---The contact of a slot was lifted: its next event starts a new stroke
@@ -314,6 +321,10 @@ function NotesWidget:endStroke(slot)
     self.lastEvents[slot] = nil
     if not next(self.lastEvents) then
       self:finishStroke()
+      if self.strokeArea then
+        self:setDirty(self.strokeArea)
+        self.strokeArea = nil
+      end
     end
     self:changed()
   end
