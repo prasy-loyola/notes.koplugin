@@ -149,6 +149,10 @@ function Notes:init()
   end
 
   InputListener:setListener(function(event)
+    -- A menu, a dialog or any window shown above the notes gets the touch, not the canvas below it
+    if UIManager:getTopmostVisibleWidget() ~= self.dialog_frame then
+      return
+    end
     self.notesWidget:touchEventListener(event)
   end, function(slot)
     self.notesWidget:endStroke(slot)
