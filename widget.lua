@@ -11,6 +11,7 @@ local Screen = require("device").screen
 local InputListener = require("./inputlistener")
 local RenderImage = require("ui/renderimage")
 local _ = require("gettext")
+local T = require("ffi/util").template
 local LuaSettings = require("luasettings")
 
 ---@class BlitBuffer
@@ -352,7 +353,7 @@ function NotesWidget:newPage()
 end
 
 function NotesWidget:getPageName()
-  return _("(" .. tostring(self.currentPage) .. " of " .. tostring(#self.pages) .. ")")
+  return T(_("(%1 of %2)"), self.currentPage, #self.pages)
 end
 
 function NotesWidget:clearPage()

@@ -68,7 +68,7 @@ function Notes:init()
   self.title_bar = TitleBar:new {
     width = self.width - Size.border.window * 4,
     with_bottom_line = true,
-    title = _("Notes " .. self.notesWidget:getPageName()),
+    title = T(_("Notes %1"), self.notesWidget:getPageName()),
     bottom_v_padding = 0,
     show_parent = self,
     right_icon = "close",
@@ -85,7 +85,7 @@ function Notes:init()
       icon = "chevron.left",
       callback = function()
         self.notesWidget:prevPage();
-        self.title_bar:setTitle(_("Notes " .. self.notesWidget:getPageName()));
+        self:updateTitle();
       end
     },
     IconButton:new {
@@ -93,7 +93,7 @@ function Notes:init()
       icon = "chevron.right",
       callback = function()
         self.notesWidget:nextPage();
-        self.title_bar:setTitle(_("Notes " .. self.notesWidget:getPageName()));
+        self:updateTitle();
       end
     },
     IconButton:new {
@@ -158,6 +158,10 @@ function Notes:init()
   logger.dbg("***********************Notes:init ***********************************");
 end
 
+function Notes:updateTitle()
+  self.title_bar:setTitle(T(_("Notes %1"), self.notesWidget:getPageName()))
+end
+
 function Notes:onClose()
   logger.dbg("Notes:onClose");
   self.isRunning = false
@@ -177,6 +181,7 @@ function Notes:onNotesStart()
     self.currentPath = self.config.last_opened_dir
     self.notesWidget:loadNotes(self.currentPath);
   end
+  self:updateTitle();
   UIManager:show(self.notesWidget);
   UIManager:show(self.dialog_frame);
   UIManager:setDirty("ui", "full");
@@ -310,6 +315,7 @@ function Notes:getLoadNotesDialog(dialog)
         self.currentPath = dirPath;
         self.notesWidget.isRunning = true;
         self.notesWidget:loadNotes(self.currentPath);
+        self:updateTitle();
         self.config.last_opened_dir = self.currentPath;
         self:saveSetting()
       end,
