@@ -91,6 +91,7 @@ ToolSubType.PrintNames = {
 ---@field type TouchEventType
 ---@field toolType ToolType
 ---@field slot integer
+---@field id integer tracking id of the contact, the same for a whole stroke
 local TouchEvent = {}
 function TouchEvent:__tostring()
   return "ToolType:" .. ToolType.PrintNames[self.toolType] ..
@@ -112,10 +113,12 @@ local function noOpListener()
 end
 
 ---@class InputListener
----@field listener fun(touchEvent: TouchEvent, hook_param: any)
+---@field listener fun(touchEvent: TouchEvent)
+---@field liftListener fun(slot: integer)
 ---@field screen
 local InputListener = {
   listener = noOpListener,
+  liftListener = noOpListener,
   screen = Screen
 }
 
@@ -157,10 +160,12 @@ function InputListener:cleanupGestureDetector()
   end
 end
 
----Set the listener to receive the TouchEvents
+---Set the listener to receive the TouchEvents, and the one told when a contact is lifted
 ---@param listener fun(touchEvent: TouchEvent)
-function InputListener:setListener(listener)
+---@param liftListener fun(slot: integer)
+function InputListener:setListener(listener, liftListener)
   self.listener = listener
+  self.liftListener = liftListener or noOpListener
 end
 
 ---@param event Slot
@@ -208,14 +213,17 @@ function InputListener:createTouchEvent(event, time)
     time = event.timev,
     type = touchEventType,
     toolType = event.tool or ToolType.FINGER,
-    slot = event.slot
+    slot = event.slot,
+    id = event.id
   }
 end
 
 function InputListener:__feedEvent(events)
   for _, ev in ipairs(events) do
     if ev["id"] == -1 then
-      logger.dbg("NW: Ignoring ev:", ev)
+      -- The contact of this slot was lifted: its stroke ends here
+      logger.dbg("NW: Lifted ev:", ev)
+      self.liftListener(ev.slot)
     else
       --- if the ev.id is not the same as the eraser_id but subtool is set as eraser
       --- that means the subtool is not cleared yet

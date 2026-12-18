@@ -43,8 +43,6 @@ local ERASER_BRUSH_SIZE = PEN_BRUSH_SIZE * 3
 ---@field brushSize integer
 ---@field penColor integer
 ---@field backgroundColor integer
----@field strokeTime integer
----@field strokeDelay integer
 ---@field isRunning boolean
 ---@field pages Page[]
 ---@field currentPage integer
@@ -100,8 +98,6 @@ function NotesWidget:init()
   self.brushSize = 3
   self.backgroundColor = WHITE
   self.penColor = PEN_COLOR
-  self.strokeDelay = 10 * 1000
-  self.strokeTime = 60 * 1000
   self.pages = {}
   self.eraserEnabled = false
   self:newPage()
@@ -227,7 +223,8 @@ function NotesWidget:touchEventListener(tEvent, hook_params)
     minX, minY = math.min(tEvent.x, prevTEvent.x), math.min(tEvent.y, prevTEvent.y)
     maxX, maxY = math.max(tEvent.x, prevTEvent.x), math.max(tEvent.y, prevTEvent.y)
 
-    if tEvent.time - prevTEvent.time < self.strokeTime and tEvent.toolType == prevTEvent.toolType then
+    -- Same contact, same tool: the same stroke, joined whatever the time between the two events
+    if tEvent.id == prevTEvent.id and tEvent.toolType == prevTEvent.toolType then
       self:interPolate(prevTEvent, tEvent);
     else
       bb:paintRectRGB32(tEvent.x, tEvent.y, self.brushSize, self.brushSize, self.penColor);
@@ -252,6 +249,12 @@ function NotesWidget:touchEventListener(tEvent, hook_params)
   screenCoords.h = screenCoords.h + (self.brushSize * 2)
 
   self:setDirty(screenCoords)
+end
+
+---The contact of a slot was lifted: its next event starts a new stroke
+---@param slot integer
+function NotesWidget:endStroke(slot)
+  self.lastEvents[slot] = nil
 end
 
 ---@param template_path string

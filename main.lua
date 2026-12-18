@@ -148,8 +148,10 @@ function Notes:init()
       { name = "InputListener Hook Params" });
   end
 
-  InputListener:setListener(function(event, hook_params)
-    self.notesWidget:touchEventListener(event, hook_params)
+  InputListener:setListener(function(event)
+    self.notesWidget:touchEventListener(event)
+  end, function(slot)
+    self.notesWidget:endStroke(slot)
   end);
   logger.dbg("Notes:init registerd EventAdjustHook");
 
