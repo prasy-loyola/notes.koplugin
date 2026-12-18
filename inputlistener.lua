@@ -128,22 +128,35 @@ InputListener.ToolType = ToolType
 
 ---This function needs to be called when the touch events need to be processed by the widget, normally when widget is displayed
 function InputListener:setupGestureDetector()
-  if not self.original_feedEvent then
-    self.original_feedEvent = Device.input.gesture_detector.feedEvent
+  if self.hook then
+    self.hook.active = true
+    return
   end
-
-  if self.original_feedEvent then
-    Device.input.gesture_detector.feedEvent = function(s, ev)
+  local gesture_detector = Device.input.gesture_detector
+  local hook = { active = true, original = gesture_detector.feedEvent }
+  hook.feedEvent = function(s, ev)
+    if hook.active then
       self:__feedEvent(ev);
-      return self.original_feedEvent(s, ev);
     end
+    return hook.original(s, ev);
   end
+  gesture_detector.feedEvent = hook.feedEvent
+  self.hook = hook
 end
 
 ---This function needs to be called when we no longer want to process the touch events
 function InputListener:cleanupGestureDetector()
-  if not self.original_feedEvent then
-    Device.input.gesture_detector.feedEvent = self.original_feedEvent
+  local hook = self.hook
+  if not hook then
+    return
+  end
+  hook.active = false
+  local gesture_detector = Device.input.gesture_detector
+  -- Put the original back, unless something else wrapped feedEvent after us:
+  -- then the hook stays in the chain, inactive, and is reused by the next setup
+  if gesture_detector.feedEvent == hook.feedEvent then
+    gesture_detector.feedEvent = hook.original
+    self.hook = nil
   end
 end
 
