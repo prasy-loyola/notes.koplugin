@@ -13,6 +13,12 @@ local RenderImage = require("ui/renderimage")
 local _ = require("gettext")
 local T = require("ffi/util").template
 local LuaSettings = require("luasettings")
+local DataStorage = require("datastorage")
+local lfs = require("libs/libkoreader-lfs")
+local util = require("util")
+
+-- Unsaved changes of the pages left behind: only the current page stays in memory
+local SPILL_DIR = DataStorage:getDataDir() .. "/cache/notes"
 
 ---@class BlitBuffer
 ---@field paintRect fun(x: integer, y: integer, w: integer, h:integer, value: any, setter: any)
@@ -33,7 +39,10 @@ local ERASER_BRUSH_SIZE = PEN_BRUSH_SIZE * 3
 ---@field offsetBy  fun(x, y)
 
 ---@class Page
----@field _bb BlitBuffer
+---@field _bb BlitBuffer|nil only the current page is in memory
+---@field file string|nil its PNG in the notes folder, as last loaded or saved
+---@field spill string|nil a PNG of its unsaved changes, written when the page was left
+---@field modified boolean changed since it was loaded or saved
 ---@field templatePath string
 ---@field templateEnabled boolean
 ---
@@ -91,10 +100,17 @@ end
 
 function NotesWidget:init()
   logger.info("NotesWidget:init()")
+  -- Whole pixels: a page saved at this size loads back without any scaling
   self.dimen = Geom:new {
-    w = Screen:getSize().w * 0.95,
-    h = Screen:getSize().h * 0.95,
+    w = math.floor(Screen:getSize().w * 0.95),
+    h = math.floor(Screen:getSize().h * 0.95),
   };
+  -- Spilled pages of an earlier run: their notes are gone with it
+  if lfs.attributes(SPILL_DIR, "mode") == "directory" then
+    for f in lfs.dir(SPILL_DIR) do
+      if f:match("^page%-%d+%.png$") then os.remove(SPILL_DIR .. "/" .. f) end
+    end
+  end
   self.lastEvents = {}
   self.brushSize = 3
   self.backgroundColor = WHITE
@@ -123,11 +139,7 @@ function NotesWidget:paintTo(bb, x, y)
   if page.templatePath then
     bb:blitFrom(self:get_template_bb(page.templatePath, page.templateEnabled), x, y, 0, 0, self.dimen.w, self.dimen.h)
   end
-  if not page._bb then
-    logger.warn("NotesWidget:paintTo didn't have bb in page: ", page, self.pages, self.currentPage);
-    return
-  end
-  bb:alphablitFrom(page._bb, x, y, 0, 0, self.dimen.w, self.dimen.h)
+  bb:alphablitFrom(self:loadPage(self.currentPage), x, y, 0, 0, self.dimen.w, self.dimen.h)
   logger.dbg("NotesWidget:paintTo dimen: ", self.dimen);
 end
 
@@ -139,7 +151,7 @@ function NotesWidget:interPolate(p1, p2)
     return
   end
 
-  local bb = self.pages[self.currentPage]._bb
+  local bb = self:loadPage(self.currentPage)
 
   bb:paintRectRGB32(p1.x, p1.y, self.brushSize, self.brushSize, self.penColor);
   bb:paintRectRGB32(p2.x, p2.y, self.brushSize, self.brushSize, self.penColor);
@@ -217,7 +229,8 @@ function NotesWidget:touchEventListener(tEvent, hook_params)
   self.lastEvents[tEvent.slot] = tEvent
   local minX, minY, maxX, maxY = tEvent.x, tEvent.y, tEvent.x, tEvent.y
 
-  local bb = self.pages[self.currentPage]._bb;
+  local bb = self:loadPage(self.currentPage);
+  self.pages[self.currentPage].modified = true
   if not prevTEvent then
     bb:paintRectRGB32(tEvent.x, tEvent.y, self.brushSize, self.brushSize, self.penColor);
   else
@@ -262,33 +275,94 @@ end
 function NotesWidget:setTemplate(template_path)
   self.pages[self.currentPage].templatePath = template_path;
   self.pages[self.currentPage].templateEnabled = true;
+  self.pages[self.currentPage].modified = true
   self:setDirty()
 end
 
 function NotesWidget:removeTemplate()
   self.pages[self.currentPage].templatePath = nil;
+  self.pages[self.currentPage].modified = true
   self:setDirty()
 end
 
 function NotesWidget:toggleTemplate()
   self.pages[self.currentPage].templateEnabled = not self.pages[self.currentPage].templateEnabled
+  self.pages[self.currentPage].modified = true
+  self:setDirty()
+end
+
+---Blank page, transparent over its template
+---@return BlitBuffer
+function NotesWidget:blankBB()
+  local bb = Blitbuffer.new(self.dimen.w, self.dimen.h, Blitbuffer.TYPE_BBRGB32);
+  bb:paintRectRGB32(0, 0, self.dimen.w, self.dimen.h, TRANSPARENT_ALPHA);
+  return bb
+end
+
+---The page in memory: from its spilled changes, else from its file, else blank
+---@param i integer
+---@return BlitBuffer
+function NotesWidget:loadPage(i)
+  local page = self.pages[i]
+  if page._bb then
+    return page._bb
+  end
+  local source = page.spill or page.file
+  local bb = source and RenderImage:renderImageFile(source, false, self.dimen.w, self.dimen.h)
+  page._bb = bb or self:blankBB()
+  return page._bb
+end
+
+---The page out of memory, its unsaved changes spilled to a file first
+---@param i integer
+function NotesWidget:unloadPage(i)
+  local page = self.pages[i]
+  if not (page and page._bb) then
+    return
+  end
+  if page.modified then
+    util.makePath(SPILL_DIR)
+    page.spill = SPILL_DIR .. "/page-" .. tostring(i) .. ".png"
+    page._bb:writePNG(page.spill)
+  end
+  page._bb:free()
+  page._bb = nil
+end
+
+---All pages out of memory, their spilled changes dropped
+function NotesWidget:freePages()
+  for _, page in ipairs(self.pages) do
+    if page._bb then
+      page._bb:free()
+      page._bb = nil
+    end
+    if page.spill then
+      os.remove(page.spill)
+      page.spill = nil
+    end
+  end
+  self.pages = {}
+end
+
+---@param i integer
+function NotesWidget:goToPage(i)
+  if self.beforePageChange then
+    self.beforePageChange()
+  end
+  if self.currentPage and self.currentPage ~= i then
+    self:unloadPage(self.currentPage)
+  end
+  self.currentPage = i
+  self.lastEvents = {}
+  self:loadPage(i)
   self:setDirty()
 end
 
 function NotesWidget:newNotes()
   self.currentPath = nil
-  for i, v in ipairs(self.pages) do
-    if v._bb then
-      v._bb:free();
-    end
-  end
-  self.pages = {}
-  if #self.pages < 1 then
-    self:newPage()
-    return
-  end
-  self.currentPage = 1
-  self:setDirty()
+  self:freePages()
+  self.currentPage = nil
+  self:newPage()
 end
 
 --- @param directory string
@@ -296,60 +370,47 @@ function NotesWidget:loadNotes(directory)
   local n_meta = LuaSettings:open(directory .. "/.notes_meta.lua")
   n_meta:readSetting("notes", { pages = {} })
   self.currentPath = directory
-  for i, v in ipairs(self.pages) do
-    if v._bb then
-      v._bb:free();
-    end
-  end
-  self.pages = {}
-  local loadedAll = false
+  self:freePages()
+  self.currentPage = nil
+  -- Pages counted, not loaded: each one is read when shown
   local i = 1
-  while not loadedAll do
-    local filename = (self.currentPath .. '/page-' .. tostring(i) .. '.png')
-    logger.dbg("NW: filename", filename)
-    local bb = RenderImage:renderImageFile(filename, false, self.dimen.w, self.dimen.h);
-    if not bb then
-      loadedAll = true
-    else
-      table.insert(self.pages, { _bb = bb });
+  while true do
+    local filename = directory .. "/page-" .. tostring(i) .. ".png"
+    if lfs.attributes(filename, "mode") ~= "file" then
+      break
     end
+    logger.dbg("NW: filename", filename)
+    local meta = n_meta.data.notes.pages[i] or {}
+    table.insert(self.pages, {
+      file = filename,
+      modified = false,
+      templatePath = meta.templatePath,
+      templateEnabled = meta.templateEnabled,
+    })
     i = i + 1
   end
   if #self.pages < 1 then
     self:newPage()
     return
-  else
-    for i, v in ipairs(self.pages) do
-      if n_meta.data.notes.pages[i] then
-        self.pages[i].templatePath = n_meta.data.notes.pages[i].templatePath
-        self.pages[i].templateEnabled = n_meta.data.notes.pages[i].templateEnabled
-      end
-    end
   end
-  self.currentPage = 1
-  self:setDirty()
+  self:goToPage(1)
 end
 
 function NotesWidget:newPage()
   logger.info("[NotesWidget] NewPage")
 
-  local bb = Blitbuffer.new(self.dimen.w, self.dimen.h, Blitbuffer.TYPE_BBRGB32);
-  bb:paintRectRGB32(0, 0, self.dimen.w, self.dimen.h, TRANSPARENT_ALPHA);
-
   ---@type Page
   local page = {
-    _bb = bb,
     templatePath = nil,
     templateEnabled = false,
+    modified = false,
   };
   if self.pages[#self.pages] then
     page.templatePath = self.pages[#self.pages].templatePath
   end
 
   table.insert(self.pages, page);
-  self.currentPage = #self.pages
-  self.lastEvents = {};
-  self:setDirty()
+  self:goToPage(#self.pages)
 end
 
 function NotesWidget:getPageName()
@@ -357,26 +418,23 @@ function NotesWidget:getPageName()
 end
 
 function NotesWidget:clearPage()
-  self.pages[self.currentPage]._bb:paintRectRGB32(0, 0, self.dimen.w, self.dimen.h, TRANSPARENT_ALPHA);
+  self:loadPage(self.currentPage):paintRectRGB32(0, 0, self.dimen.w, self.dimen.h, TRANSPARENT_ALPHA);
+  self.pages[self.currentPage].modified = true
 end
 
 function NotesWidget:nextPage()
-  self.lastEvents = {}
   if self.currentPage == #self.pages then
     self:newPage();
   else
-    self.currentPage = self.currentPage + 1
-    self:setDirty()
+    self:goToPage(self.currentPage + 1)
   end
 end
 
 function NotesWidget:prevPage()
-  self.lastEvents = {}
   if self.currentPage == 1 then
     return
   else
-    self.currentPage = self.currentPage - 1
-    self:setDirty()
+    self:goToPage(self.currentPage - 1)
   end
 end
 
@@ -388,7 +446,25 @@ function NotesWidget:setDirty(dimen)
   end);
 end
 
----Saves the notes to a directory
+---@param from string
+---@param to string
+local function copyFile(from, to)
+  local input = io.open(from, "rb")
+  if not input then
+    return false
+  end
+  local data = input:read("*a")
+  input:close()
+  local output = io.open(to, "wb")
+  if not output then
+    return false
+  end
+  output:write(data)
+  output:close()
+  return true
+end
+
+---Saves the notes to a directory: a page already there and not modified since is not written again
 ---@param dirPath string
 function NotesWidget:saveToDir(dirPath)
   logger.dbg("NW: Saving to ", dirPath);
@@ -402,15 +478,38 @@ function NotesWidget:saveToDir(dirPath)
   local meta = {
     pages = {}
   }
-  for i, v in ipairs(self.pages) do
+  for i, page in ipairs(self.pages) do
     local filePath = dirPath .. "/page-" .. tostring(i) .. ".png";
-    logger.dbg("NW: Writing file", filePath);
-    if v._bb then
-      v._bb:writePNG(filePath);
+    local same = page.file == filePath
+    if page._bb then
+      if page.modified or not same then
+        logger.dbg("NW: Writing file", filePath);
+        page._bb:writePNG(filePath);
+      end
+      -- Its spilled changes, read back into memory, are saved with it
+      if page.spill then
+        os.remove(page.spill)
+        page.spill = nil
+      end
+    elseif page.spill then
+      logger.dbg("NW: Writing file", filePath);
+      copyFile(page.spill, filePath)
+      os.remove(page.spill)
+      page.spill = nil
+    elseif page.file and not same then
+      logger.dbg("NW: Writing file", filePath);
+      copyFile(page.file, filePath)
+    elseif not page.file then
+      -- Never drawn on nor saved: a blank page keeps the numbering of the next ones
+      local bb = self:blankBB()
+      bb:writePNG(filePath)
+      bb:free()
     end
+    page.file = filePath
+    page.modified = false
     meta.pages[i] = {
-      templatePath = v.templatePath,
-      templateEnabled = v.templateEnabled
+      templatePath = page.templatePath,
+      templateEnabled = page.templateEnabled
     }
   end
   n_meta:saveSetting("notes", meta)
