@@ -38,9 +38,12 @@ local T = ffiutil.template
 ---@field finger_input_enabled boolean
 ---@field use_finger_as_eraser boolean
 ---@field auto_save boolean save to the current folder a few seconds after each change, on suspend and on close
+---@field pen_width integer in pixels, the eraser three times as wide
+---@field black_ink boolean black pen instead of red, for black and white screens
 
 -- Seconds after the last change before an auto-save
 local AUTO_SAVE_DELAY = 5
+local PEN_WIDTHS = { 2, 3, 4, 6, 8 }
 
 ---@class Notes
 ---@field margin int
@@ -67,6 +70,8 @@ function Notes:init()
 
   self.notesWidget.fingerInputEnabled = self.config.finger_input_enabled
   self.notesWidget.useFingerAsEraser = self.config.use_finger_as_eraser
+  self.notesWidget.penWidth = self.config.pen_width
+  self.notesWidget.blackInk = self.config.black_ink
   self.auto_save_callback = function() self:autoSave() end
   self.notesWidget.onModified = function() self:scheduleAutoSave() end
   self.notesWidget.beforePageChange = function() self:autoSave() end
@@ -321,6 +326,33 @@ function Notes:addToMainMenu(menu_items)
             end,
           },
           {
+            text_func = function() return T(_("Pen width: %1 px"), self.config.pen_width) end,
+            sub_item_table_func = function()
+              local items = {}
+              for _i, width in ipairs(PEN_WIDTHS) do
+                table.insert(items, {
+                  text = T(_("%1 px"), width),
+                  checked_func = function() return self.config.pen_width == width end,
+                  callback = function()
+                    self.config.pen_width = width
+                    self.notesWidget.penWidth = width
+                    self:saveSetting()
+                  end,
+                })
+              end
+              return items
+            end,
+          },
+          {
+            text = _("Black ink"),
+            checked_func = function() return self.config.black_ink end,
+            callback = function()
+              self.config.black_ink = not self.config.black_ink
+              self.notesWidget.blackInk = self.config.black_ink
+              self:saveSetting()
+            end,
+          },
+          {
             text = _("Finger input"),
             checked_func = function() return self.config.finger_input_enabled end,
             check_callback_updates_menu = true,
@@ -356,6 +388,8 @@ function Notes:readSetting()
     finger_input_enabled = true,
     use_finger_as_eraser = false,
     auto_save = false,
+    pen_width = 3,
+    black_ink = false,
   })
   if n_settings.data.notes.finger_input_enabled == nil then
     n_settings.data.notes.finger_input_enabled = true
@@ -363,6 +397,10 @@ function Notes:readSetting()
 
   if n_settings.data.notes.use_finger_as_eraser == nil then
     n_settings.data.notes.use_finger_as_eraser = false
+  end
+
+  if n_settings.data.notes.pen_width == nil then
+    n_settings.data.notes.pen_width = 3
   end
   return n_settings
 end

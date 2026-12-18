@@ -27,6 +27,7 @@ local SPILL_DIR = DataStorage:getDataDir() .. "/cache/notes"
 ---@field free fun()
 
 local PEN_COLOR = Blitbuffer.colorFromName("red")
+local BLACK_INK = Blitbuffer.colorFromString("#000000")
 local WHITE = Blitbuffer.colorFromString("#ffffff")
 local TRANSPARENT_ALPHA = Blitbuffer.colorFromString("#00000000")
 local PEN_BRUSH_SIZE = 3
@@ -238,11 +239,12 @@ function NotesWidget:touchEventListener(tEvent, hook_params)
     end
   end
 
-  self.penColor = PEN_COLOR
-  self.brushSize = PEN_BRUSH_SIZE
+  local penWidth = self.penWidth or PEN_BRUSH_SIZE
+  self.penColor = self.blackInk and BLACK_INK or PEN_COLOR
+  self.brushSize = penWidth
   if self.eraserEnabled or tEvent.type == InputListener.TouchEventType.ERASER_DOWN then
     self.penColor = TRANSPARENT_ALPHA
-    self.brushSize = ERASER_BRUSH_SIZE
+    self.brushSize = penWidth * ERASER_BRUSH_SIZE / PEN_BRUSH_SIZE
   end
 
   local tx = tEvent.x - self.dimen.x;
