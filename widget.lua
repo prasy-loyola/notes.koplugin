@@ -208,7 +208,7 @@ function NotesWidget:touchEventListener(tEvent, hook_params)
   local tx = tEvent.x - self.dimen.x;
   local ty = tEvent.y - self.dimen.y;
   --- Boundary check
-  if tx < 0 or tx > self.dimen.w or tx < 0 or ty > self.dimen.h then
+  if tx < 0 or tx > self.dimen.w or ty < 0 or ty > self.dimen.h then
     return;
   end
 
