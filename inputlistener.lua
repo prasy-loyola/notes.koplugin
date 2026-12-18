@@ -108,10 +108,7 @@ function TouchEvent:new(o)
   return o
 end
 
----@param touchEvent TouchEvent
----@param hook_params any
-function noOpListener(touchEvent, hook_params)
-
+local function noOpListener()
 end
 
 ---@class InputListener
@@ -215,24 +212,10 @@ function InputListener:createTouchEvent(event, time)
   }
 end
 
-function print_objs(...)
-  local args = { ... }
-  local printResult = ""
-  for i, ev in ipairs(args) do
-    if not printResult == "" then
-      printResult = printResult .. "\n"
-    end
-    for k, v in pairs(ev) do
-      printResult = printResult .. k .. ':' .. v .. ' '
-    end
-  end
-  return printResult
-end
-
 function InputListener:__feedEvent(events)
   for _, ev in ipairs(events) do
     if ev["id"] == -1 then
-      logger.dbg("NW: Ignoring ev: " .. print_objs(ev))
+      logger.dbg("NW: Ignoring ev:", ev)
     else
       --- if the ev.id is not the same as the eraser_id but subtool is set as eraser
       --- that means the subtool is not cleared yet
@@ -240,11 +223,11 @@ function InputListener:__feedEvent(events)
         Device.input:setCurrentMtSlotChecked("subtool", nil)
         ev.subtool = nil
       end
-      logger.dbg('NW: Processing ev:' .. print_objs(ev))
+      logger.dbg("NW: Processing ev:", ev)
       local touchEvent = self:createTouchEvent(ev);
       if touchEvent then
-        logger.dbg("NW: TouchEvent", tostring(touchEvent))
-        self.listener(touchEvent, hook_params)
+        logger.dbg("NW: TouchEvent", touchEvent)
+        self.listener(touchEvent)
       end
     end
   end
@@ -265,7 +248,7 @@ function InputListener:eventAdjustmentHook(input, event, hook_params)
       logger.dbg("NW: Setting subtool as Eraser")
       Device.input:setCurrentMtSlotChecked("subtool", ToolSubType.ERASER)
       self.eraser_id = self.current_tracking_id
-      logger.dbg("NW: eraser_id:" .. self.eraser_id)
+      logger.dbg("NW: eraser_id:", self.eraser_id)
     end
   end
 end

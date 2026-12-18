@@ -194,7 +194,7 @@ function NotesWidget:touchEventListener(tEvent, hook_params)
     end
     if self.useFingerAsEraser then
       tEvent.type = InputListener.TouchEventType.ERASER_DOWN 
-      logger.dbg("NW: Using finger as eraser for event: " .. tostring(tEvent))
+      logger.dbg("NW: Using finger as eraser for event:", tEvent)
     end
   end
 
@@ -333,7 +333,7 @@ function NotesWidget:loadNotes(directory)
   local i = 1
   while not loadedAll do
     local filename = (self.currentPath .. '/page-' .. tostring(i) .. '.png')
-    logger.dbg("NW: filename" .. filename)
+    logger.dbg("NW: filename", filename)
     local bb = RenderImage:renderImageFile(filename, false, self.dimen.w, self.dimen.h);
     if not bb then
       loadedAll = true
