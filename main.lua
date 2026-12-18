@@ -24,6 +24,8 @@ local DataStorage = require("datastorage")
 local NotesWidget = require("./widget")
 local InputListener = require("./inputlistener")
 local home_dir = nil
+-- Input:registerEventAdjustHook chains hooks: registered once per run, not once per file browser or reader instance
+local event_adjust_hook_registered = false
 local ffiutil = require("ffi/util")
 local T = ffiutil.template
 
@@ -137,11 +139,14 @@ function Notes:init()
 
   self.ui.menu:registerToMainMenu(self)
 
-  Input:registerEventAdjustHook(
-    function(input, event, hook_params)
-      InputListener:eventAdjustmentHook(input, event, hook_params)
-    end,
-    { name = "InputListener Hook Params" });
+  if not event_adjust_hook_registered then
+    event_adjust_hook_registered = true
+    Input:registerEventAdjustHook(
+      function(input, event, hook_params)
+        InputListener:eventAdjustmentHook(input, event, hook_params)
+      end,
+      { name = "InputListener Hook Params" });
+  end
 
   InputListener:setListener(function(event, hook_params)
     self.notesWidget:touchEventListener(event, hook_params)
