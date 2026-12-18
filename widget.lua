@@ -290,7 +290,27 @@ end
 ---The contact of a slot was lifted: its next event starts a new stroke
 ---@param slot integer
 function NotesWidget:endStroke(slot)
+  if self.lastEvents[slot] then
+    self:changed()
+  end
   self.lastEvents[slot] = nil
+end
+
+---Tell the plugin the notes changed, for its auto-save
+function NotesWidget:changed()
+  if self.onModified then
+    self.onModified()
+  end
+end
+
+---@return boolean any page changed since it was loaded or saved
+function NotesWidget:isModified()
+  for _, page in ipairs(self.pages) do
+    if page.modified or page.spill then
+      return true
+    end
+  end
+  return false
 end
 
 ---@param template_path string
@@ -298,18 +318,21 @@ function NotesWidget:setTemplate(template_path)
   self.pages[self.currentPage].templatePath = template_path;
   self.pages[self.currentPage].templateEnabled = true;
   self.pages[self.currentPage].modified = true
+  self:changed()
   self:setDirty()
 end
 
 function NotesWidget:removeTemplate()
   self.pages[self.currentPage].templatePath = nil;
   self.pages[self.currentPage].modified = true
+  self:changed()
   self:setDirty()
 end
 
 function NotesWidget:toggleTemplate()
   self.pages[self.currentPage].templateEnabled = not self.pages[self.currentPage].templateEnabled
   self.pages[self.currentPage].modified = true
+  self:changed()
   self:setDirty()
 end
 
@@ -535,6 +558,7 @@ function NotesWidget:clearPage()
   local bb = self:loadPage(self.currentPage)
   bb:paintRectRGB32(0, 0, bb:getWidth(), bb:getHeight(), TRANSPARENT_ALPHA);
   self.pages[self.currentPage].modified = true
+  self:changed()
 end
 
 ---@param page Page
@@ -654,6 +678,7 @@ function NotesWidget:saveToDir(dirPath)
   end
   n_meta:saveSetting("notes", meta)
   n_meta:flush()
+  self.currentPath = dirPath
   return saved
 end
 

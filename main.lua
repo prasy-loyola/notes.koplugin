@@ -36,6 +36,10 @@ local T = ffiutil.template
 ---@field templates_dir string
 ---@field finger_input_enabled boolean
 ---@field use_finger_as_eraser boolean
+---@field auto_save boolean save to the current folder a few seconds after each change, on suspend and on close
+
+-- Seconds after the last change before an auto-save
+local AUTO_SAVE_DELAY = 5
 
 ---@class Notes
 ---@field margin int
@@ -62,6 +66,9 @@ function Notes:init()
 
   self.notesWidget.fingerInputEnabled = self.config.finger_input_enabled
   self.notesWidget.useFingerAsEraser = self.config.use_finger_as_eraser
+  self.auto_save_callback = function() self:autoSave() end
+  self.notesWidget.onModified = function() self:scheduleAutoSave() end
+  self.notesWidget.beforePageChange = function() self:autoSave() end
 
   self.layout = {}
   -- Width inside the frame, its margins and borders: the title bar, the buttons and the canvas
@@ -169,12 +176,43 @@ function Notes:init()
   logger.dbg("***********************Notes:init ***********************************");
 end
 
+---@return boolean auto-save on, and a folder to save to: the one the notes were loaded from or saved to,
+---kept by the widget, which the file browser and the reader share
+function Notes:canAutoSave()
+  return self.config.auto_save and self.notesWidget.currentPath ~= nil
+end
+
+function Notes:scheduleAutoSave()
+  if self:canAutoSave() then
+    UIManager:unschedule(self.auto_save_callback)
+    UIManager:scheduleIn(AUTO_SAVE_DELAY, self.auto_save_callback)
+  end
+end
+
+---Saves the changed pages to the current folder, when auto-save is on
+function Notes:autoSave()
+  UIManager:unschedule(self.auto_save_callback)
+  if self:canAutoSave() and self.notesWidget:isModified() then
+    logger.dbg("Notes: auto-saving to", self.notesWidget.currentPath)
+    self.notesWidget:saveToDir(self.notesWidget.currentPath)
+  end
+end
+
+function Notes:onFlushSettings()
+  self:autoSave()
+end
+
+function Notes:onSuspend()
+  self:autoSave()
+end
+
 function Notes:updateTitle()
   self.title_bar:setTitle(T(_("Notes %1"), self.notesWidget:getPageName()))
 end
 
 function Notes:onClose()
   logger.dbg("Notes:onClose");
+  self:autoSave()
   self.isRunning = false
   self.notesWidget.isRunning = false
   UIManager:close(self.notesWidget);
@@ -227,6 +265,8 @@ function Notes:addToMainMenu(menu_items)
       {
         text = _("New Notes"),
         callback = function()
+          -- The notes left are saved first, when auto-save is on
+          self:autoSave()
           self.config.last_opened_dir = nil
           self.currentPath = nil
           self:saveSetting()
@@ -258,6 +298,18 @@ function Notes:addToMainMenu(menu_items)
                 end,
               }
               UIManager:show(path_chooser)
+            end,
+          },
+          {
+            text = _("Auto-save"),
+            help_text = _("Save the notes to their folder a few seconds after each change, on suspend and on close. New notes are saved once by hand first, to choose their folder."),
+            checked_func = function() return self.config.auto_save end,
+            check_callback_updates_menu = true,
+            callback = function(touchmenu_instance)
+              self.config.auto_save = not self.config.auto_save
+              self:saveSetting()
+              self:autoSave()
+              touchmenu_instance:updateItems()
             end,
           },
           {
@@ -295,6 +347,7 @@ function Notes:readSetting()
     templates_dir = nil,
     finger_input_enabled = true,
     use_finger_as_eraser = false,
+    auto_save = false,
   })
   if n_settings.data.notes.finger_input_enabled == nil then
     n_settings.data.notes.finger_input_enabled = true
@@ -323,6 +376,8 @@ function Notes:getLoadNotesDialog(dialog)
       path = home_dir,
       onConfirm = function(dirPath)
         logger.dbg("NW: Selected folder ", dirPath);
+        -- The notes left are saved first, when auto-save is on
+        self:autoSave()
         self.currentPath = dirPath;
         self.notesWidget.isRunning = true;
         self.notesWidget:loadNotes(self.currentPath);
