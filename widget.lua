@@ -39,7 +39,7 @@ local ERASER_BRUSH_SIZE = PEN_BRUSH_SIZE * 3
 
 ---@class NotesWidget
 ---@field dimen Dimension
----@field touchEvents TouchEvent[][]
+---@field lastEvents table<integer, TouchEvent> last touch event of each slot
 ---@field brushSize integer
 ---@field penColor integer
 ---@field backgroundColor integer
@@ -96,7 +96,7 @@ function NotesWidget:init()
     w = Screen:getSize().w * 0.95,
     h = Screen:getSize().h * 0.95,
   };
-  self.touchEvents = { {} }
+  self.lastEvents = {}
   self.brushSize = 3
   self.backgroundColor = WHITE
   self.penColor = PEN_COLOR
@@ -215,21 +215,15 @@ function NotesWidget:touchEventListener(tEvent, hook_params)
   tEvent.x = tx
   tEvent.y = ty
 
-  if not self.touchEvents[tEvent.slot] then
-    self.touchEvents[tEvent.slot] = {}
-  end
-
-  local touchEvents = self.touchEvents[tEvent.slot]
+  -- Only the previous event of the slot is needed, to join it to this one
+  local prevTEvent = self.lastEvents[tEvent.slot]
+  self.lastEvents[tEvent.slot] = tEvent
   local minX, minY, maxX, maxY = tEvent.x, tEvent.y, tEvent.x, tEvent.y
 
   local bb = self.pages[self.currentPage]._bb;
-  table.insert(touchEvents, tEvent)
-  if #touchEvents < 2 then
+  if not prevTEvent then
     bb:paintRectRGB32(tEvent.x, tEvent.y, self.brushSize, self.brushSize, self.penColor);
   else
-    local prevTEvent = touchEvents[#touchEvents - 1]
-    local tEvent = touchEvents[#touchEvents]
-
     minX, minY = math.min(tEvent.x, prevTEvent.x), math.min(tEvent.y, prevTEvent.y)
     maxX, maxY = math.max(tEvent.x, prevTEvent.x), math.max(tEvent.y, prevTEvent.y)
 
@@ -258,31 +252,6 @@ function NotesWidget:touchEventListener(tEvent, hook_params)
   screenCoords.h = screenCoords.h + (self.brushSize * 2)
 
   self:setDirty(screenCoords)
-end
-
-function NotesWidget:paintToBB()
-  if #self.touchEvents < 1 then
-    return true
-  end
-
-  local page = self.pages[self.currentPage]._bb
-
-  for _, slotTouchEvs in pairs(self.touchEvents) do
-    for index, tEvent in ipairs(slotTouchEvs) do
-      if index == 1 then
-        bb:paintRect(tEvent.x, tEvent.y, self.brushSize, self.brushSize, self.penColor);
-      else
-        local prevTEvent = self.touchEvents[index - 1]
-        if tEvent.time - prevTEvent.time < self.strokeTime and tEvent.toolType == prevTEvent.toolType then
-          self:interPolate(prevTEvent, tEvent);
-        else
-          bb:paintRectRGB32(tEvent.x, tEvent.y, self.brushSize, self.brushSize, self.penColor);
-        end
-      end
-    end
-  end
-
-  self:setDirty()
 end
 
 ---@param template_path string
@@ -375,7 +344,7 @@ function NotesWidget:newPage()
 
   table.insert(self.pages, page);
   self.currentPage = #self.pages
-  self.touchEvents = { {} };
+  self.lastEvents = {};
   self:setDirty()
 end
 
@@ -388,6 +357,7 @@ function NotesWidget:clearPage()
 end
 
 function NotesWidget:nextPage()
+  self.lastEvents = {}
   if self.currentPage == #self.pages then
     self:newPage();
   else
@@ -397,6 +367,7 @@ function NotesWidget:nextPage()
 end
 
 function NotesWidget:prevPage()
+  self.lastEvents = {}
   if self.currentPage == 1 then
     return
   else
