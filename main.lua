@@ -4,6 +4,7 @@ This plugin provides a Handwritten notes
 
 local logger = require("logger")
 local Blitbuffer = require("ffi/blitbuffer")
+local BD = require("ui/bidi")
 local ButtonDialog = require("ui/widget/buttondialog")
 local Dispatcher = require("dispatcher")
 local FrameContainer = require("ui/widget/container/framecontainer")
@@ -126,6 +127,13 @@ function Notes:init()
       icon = "zoom.row",
       callback = function()
         self.notesWidget:toggleEraserEnabled()
+      end
+    },
+    IconButton:new {
+      height = 50,
+      icon = BD.mirroredUILayout() and "back.top.rtl" or "back.top",
+      callback = function()
+        self.notesWidget:undo()
       end
     },
   }

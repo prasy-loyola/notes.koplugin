@@ -31,6 +31,10 @@ local WHITE = Blitbuffer.colorFromString("#ffffff")
 local TRANSPARENT_ALPHA = Blitbuffer.colorFromString("#00000000")
 local PEN_BRUSH_SIZE = 3
 local ERASER_BRUSH_SIZE = PEN_BRUSH_SIZE * 3
+-- Undo: before a stroke first paints over a tile of the page, the tile is kept; a clear keeps the whole page.
+-- The history is bounded in bytes, its oldest steps dropped first: a clear keeps about 5.6 MB on a 1072x1448 screen.
+local UNDO_TILE = 64
+local UNDO_MAX_BYTES = 24 * 1024 * 1024
 
 ---@class Dimension
 ---@field x int
@@ -117,6 +121,8 @@ function NotesWidget:init()
   self.backgroundColor = WHITE
   self.penColor = PEN_COLOR
   self.pages = {}
+  self.history = {}
+  self.historyBytes = 0
   self.eraserEnabled = false
   self:newPage()
 end
@@ -135,6 +141,8 @@ function NotesWidget:setCanvasSize(w, h)
     return
   end
   logger.info("NW: canvas", w, "x", h)
+  -- Undo steps hold places on the canvas
+  self:forgetUndo()
   for i in ipairs(self.pages) do
     self:unloadPage(i)
   end
@@ -175,6 +183,7 @@ function NotesWidget:interPolate(p1, p2)
 
   local bb = self:loadPage(self.currentPage)
 
+  self:keepForUndo(math.min(p1.x, p2.x), math.min(p1.y, p2.y), math.max(p1.x, p2.x), math.max(p1.y, p2.y))
   bb:paintRectRGB32(p1.x, p1.y, self.brushSize, self.brushSize, self.penColor);
   bb:paintRectRGB32(p2.x, p2.y, self.brushSize, self.brushSize, self.penColor);
   if p1.x == p2.x and p1.y == p2.y then
@@ -253,7 +262,15 @@ function NotesWidget:touchEventListener(tEvent, hook_params)
 
   local bb = self:loadPage(self.currentPage);
   self.pages[self.currentPage].modified = true
+  if not (prevTEvent and tEvent.id == prevTEvent.id and tEvent.toolType == prevTEvent.toolType) then
+    -- A new stroke: a new step of the undo history
+    self:finishStroke()
+  end
+  if not self.stroke then
+    self.stroke = { page = self.currentPage, tiles = {}, bytes = 0 }
+  end
   if not prevTEvent then
+    self:keepForUndo(tEvent.x, tEvent.y, tEvent.x, tEvent.y)
     bb:paintRectRGB32(tEvent.x, tEvent.y, self.brushSize, self.brushSize, self.penColor);
   else
     minX, minY = math.min(tEvent.x, prevTEvent.x), math.min(tEvent.y, prevTEvent.y)
@@ -263,6 +280,7 @@ function NotesWidget:touchEventListener(tEvent, hook_params)
     if tEvent.id == prevTEvent.id and tEvent.toolType == prevTEvent.toolType then
       self:interPolate(prevTEvent, tEvent);
     else
+      self:keepForUndo(tEvent.x, tEvent.y, tEvent.x, tEvent.y)
       bb:paintRectRGB32(tEvent.x, tEvent.y, self.brushSize, self.brushSize, self.penColor);
     end
   end
@@ -291,9 +309,97 @@ end
 ---@param slot integer
 function NotesWidget:endStroke(slot)
   if self.lastEvents[slot] then
+    self.lastEvents[slot] = nil
+    if not next(self.lastEvents) then
+      self:finishStroke()
+    end
     self:changed()
   end
-  self.lastEvents[slot] = nil
+end
+
+---Keeps for undo the tiles of the current page under a rectangle about to be painted, the brush included,
+---once per stroke
+function NotesWidget:keepForUndo(x0, y0, x1, y1)
+  local stroke = self.stroke
+  if not stroke then
+    return
+  end
+  local bb = self:loadPage(self.currentPage)
+  local w, h = bb:getWidth(), bb:getHeight()
+  local tx0, ty0 = math.max(0, math.floor(x0 / UNDO_TILE)), math.max(0, math.floor(y0 / UNDO_TILE))
+  local tx1 = math.floor(math.min(w - 1, x1 + self.brushSize) / UNDO_TILE)
+  local ty1 = math.floor(math.min(h - 1, y1 + self.brushSize) / UNDO_TILE)
+  for ty = ty0, ty1 do
+    for tx = tx0, tx1 do
+      local key = ty * 65536 + tx
+      if not stroke.tiles[key] then
+        local x, y = tx * UNDO_TILE, ty * UNDO_TILE
+        local tw, th = math.min(UNDO_TILE, w - x), math.min(UNDO_TILE, h - y)
+        local tile = Blitbuffer.new(tw, th, bb:getType())
+        tile:blitFrom(bb, 0, 0, x, y, tw, th)
+        stroke.tiles[key] = { x = x, y = y, bb = tile }
+        stroke.bytes = stroke.bytes + tonumber(tile.stride) * th
+      end
+    end
+  end
+end
+
+---The stroke being drawn becomes a step of the undo history
+function NotesWidget:finishStroke()
+  local stroke = self.stroke
+  self.stroke = nil
+  if stroke and next(stroke.tiles) then
+    self:pushUndo(stroke)
+  end
+end
+
+---@param step table { page = index, tiles = { { x, y, bb } }, bytes = size }
+function NotesWidget:pushUndo(step)
+  table.insert(self.history, step)
+  self.historyBytes = self.historyBytes + step.bytes
+  while self.historyBytes > UNDO_MAX_BYTES and #self.history > 1 do
+    self:dropUndo(table.remove(self.history, 1))
+  end
+end
+
+function NotesWidget:dropUndo(step)
+  for _, tile in pairs(step.tiles) do
+    tile.bb:free()
+  end
+  self.historyBytes = self.historyBytes - step.bytes
+end
+
+---Undoes the last stroke, eraser stroke or clear of the current page
+---@return boolean something was undone
+function NotesWidget:undo()
+  self:finishStroke()
+  for i = #self.history, 1, -1 do
+    local step = self.history[i]
+    if step.page == self.currentPage then
+      table.remove(self.history, i)
+      local bb = self:loadPage(self.currentPage)
+      for _, tile in pairs(step.tiles) do
+        bb:blitFrom(tile.bb, tile.x, tile.y, 0, 0, tile.bb:getWidth(), tile.bb:getHeight())
+      end
+      self:dropUndo(step)
+      self.lastEvents = {}
+      self.pages[self.currentPage].modified = true
+      self:changed()
+      self:setDirty()
+      return true
+    end
+  end
+  return false
+end
+
+---Drops the whole undo history
+function NotesWidget:forgetUndo()
+  self.stroke = nil
+  for _, step in ipairs(self.history or {}) do
+    self:dropUndo(step)
+  end
+  self.history = {}
+  self.historyBytes = 0
 end
 
 ---Tell the plugin the notes changed, for its auto-save
@@ -479,6 +585,7 @@ end
 
 ---@param i integer
 function NotesWidget:goToPage(i)
+  self:finishStroke()
   if self.beforePageChange then
     self.beforePageChange()
   end
@@ -492,6 +599,7 @@ end
 
 function NotesWidget:newNotes()
   self.currentPath = nil
+  self:forgetUndo()
   self:freePages()
   self.currentPage = nil
   self:newPage()
@@ -502,6 +610,7 @@ function NotesWidget:loadNotes(directory)
   local n_meta = LuaSettings:open(directory .. "/.notes_meta.lua")
   n_meta:readSetting("notes", { pages = {} })
   self.currentPath = directory
+  self:forgetUndo()
   self:freePages()
   self.currentPage = nil
   -- Pages counted, not loaded: each one is read when shown. Every page file counts, up to the highest number: a
@@ -554,8 +663,11 @@ function NotesWidget:getPageName()
 end
 
 function NotesWidget:clearPage()
+  self:finishStroke()
   -- The whole page, its part past the canvas included
   local bb = self:loadPage(self.currentPage)
+  local copy = bb:copy()
+  self:pushUndo({ page = self.currentPage, tiles = { { x = 0, y = 0, bb = copy } }, bytes = tonumber(copy.stride) * copy:getHeight() })
   bb:paintRectRGB32(0, 0, bb:getWidth(), bb:getHeight(), TRANSPARENT_ALPHA);
   self.pages[self.currentPage].modified = true
   self:changed()
