@@ -14,6 +14,7 @@ local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
 local IconButton = require("ui/widget/iconbutton")
+local InfoMessage = require("ui/widget/infomessage")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local Size = require("ui/size")
 local _ = require("gettext")
@@ -331,6 +332,14 @@ function Notes:getLoadNotesDialog(dialog)
   end
 end
 
+---Saves the notes to a folder by hand, and says so when a page could not be written
+---@param dirPath string
+function Notes:saveByHand(dirPath)
+  if not self.notesWidget:saveToDir(dirPath) then
+    UIManager:show(InfoMessage:new { text = _("Some pages could not be saved.") })
+  end
+end
+
 function Notes:showMenu()
   local dialog
   local saveLoadButtons = {
@@ -340,7 +349,7 @@ function Notes:showMenu()
         UIManager:close(dialog)
         logger.dbg("NW: Saving");
         if self.currentPath then
-          self.notesWidget:saveToDir(self.currentPath);
+          self:saveByHand(self.currentPath);
         else
           self.notesWidget.isRunning = false;
           local path_chooser = PathChooser:new {
@@ -350,7 +359,7 @@ function Notes:showMenu()
               logger.dbg("NW: Selected folder ", dirPath);
               self.currentPath = dirPath;
               self.notesWidget.isRunning = true;
-              self.notesWidget:saveToDir(self.currentPath);
+              self:saveByHand(self.currentPath);
               self.config.last_opened_dir = self.currentPath;
               self:saveSetting()
             end,

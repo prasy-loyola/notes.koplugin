@@ -11,7 +11,8 @@ local Screen = require("device").screen
 local InputListener = require("./inputlistener")
 local RenderImage = require("ui/renderimage")
 local _ = require("gettext")
-local T = require("ffi/util").template
+local ffiutil = require("ffi/util")
+local T = ffiutil.template
 local LuaSettings = require("luasettings")
 local DataStorage = require("datastorage")
 local lfs = require("libs/libkoreader-lfs")
@@ -291,6 +292,79 @@ function NotesWidget:toggleTemplate()
   self:setDirty()
 end
 
+-- A PNG file ends with its IEND chunk: a file cut short by a full disk or a write error lacks it
+local PNG_SIGNATURE = "\137PNG\r\n\26\n"
+local PNG_END = "\0\0\0\0IEND\174\66\96\130"
+
+---@param path string
+---@return boolean the file is a whole PNG
+local function isWholePNG(path)
+  local f = io.open(path, "rb")
+  if not f then
+    return false
+  end
+  local head = f:read(8)
+  local size = f:seek("end")
+  local tail
+  if size and size >= 20 then
+    f:seek("set", size - 12)
+    tail = f:read(12)
+  end
+  f:close()
+  return head == PNG_SIGNATURE and tail == PNG_END
+end
+
+---@param from string
+---@param to string
+---@return boolean copied
+local function copyFile(from, to)
+  local input = io.open(from, "rb")
+  if not input then
+    return false
+  end
+  local data = input:read("*a")
+  input:close()
+  local output = io.open(to, "wb")
+  if not output then
+    return false
+  end
+  local ok = output:write(data)
+  output:close()
+  return ok ~= nil
+end
+
+---Writes a PNG through a temporary file next to it: written by write(tmp), checked whole, synced to the disk, then
+---renamed over path. On any failure, path is left as it was, the temporary file removed, and the error logged.
+---@param path string
+---@param write fun(tmp: string)
+---@return boolean written
+local function writeAtomically(path, write)
+  local tmp = path .. ".tmp"
+  os.remove(tmp)
+  local ok, err = pcall(write, tmp)
+  if ok and not isWholePNG(tmp) then
+    ok, err = false, "incomplete file"
+  end
+  if ok then
+    local f = io.open(tmp, "rb")
+    ok, err = false, "cannot open the written file"
+    if f then
+      ok, err = ffiutil.fsyncOpenedFile(f)
+      f:close()
+    end
+  end
+  if ok then
+    ok, err = os.rename(tmp, path)
+  end
+  if not ok then
+    os.remove(tmp)
+    logger.err("NW: could not write", path, err)
+    return false
+  end
+  ffiutil.fsyncDirectory(path)
+  return true
+end
+
 ---Blank page, transparent over its template
 ---@return BlitBuffer
 function NotesWidget:blankBB()
@@ -313,7 +387,8 @@ function NotesWidget:loadPage(i)
   return page._bb
 end
 
----The page out of memory, its unsaved changes spilled to a file first
+---The page out of memory, its unsaved changes spilled to a file first. When they cannot be spilled, the page stays
+---in memory rather than lose them.
 ---@param i integer
 function NotesWidget:unloadPage(i)
   local page = self.pages[i]
@@ -322,8 +397,11 @@ function NotesWidget:unloadPage(i)
   end
   if page.modified then
     util.makePath(SPILL_DIR)
-    page.spill = SPILL_DIR .. "/page-" .. tostring(i) .. ".png"
-    page._bb:writePNG(page.spill)
+    local spill = SPILL_DIR .. "/page-" .. tostring(i) .. ".png"
+    if not writeAtomically(spill, function(tmp) page._bb:writePNG(tmp) end) then
+      return
+    end
+    page.spill = spill
   end
   page._bb:free()
   page._bb = nil
@@ -446,31 +524,15 @@ function NotesWidget:setDirty(dimen)
   end);
 end
 
----@param from string
----@param to string
-local function copyFile(from, to)
-  local input = io.open(from, "rb")
-  if not input then
-    return false
-  end
-  local data = input:read("*a")
-  input:close()
-  local output = io.open(to, "wb")
-  if not output then
-    return false
-  end
-  output:write(data)
-  output:close()
-  return true
-end
-
----Saves the notes to a directory: a page already there and not modified since is not written again
+---Saves the notes to a directory: a page already there and not modified since is not written again. Each page is
+---written through a temporary file, renamed once whole and synced. A page that could not be written stays modified.
 ---@param dirPath string
+---@return boolean every page saved
 function NotesWidget:saveToDir(dirPath)
   logger.dbg("NW: Saving to ", dirPath);
   if not dirPath then
-    logger.error("NW: dirPath is mandatory");
-    return;
+    logger.err("NW: dirPath is mandatory");
+    return false;
   end
 
   local n_meta = LuaSettings:open(dirPath .. "/.notes_meta.lua")
@@ -478,35 +540,43 @@ function NotesWidget:saveToDir(dirPath)
   local meta = {
     pages = {}
   }
+  local saved = true
   for i, page in ipairs(self.pages) do
     local filePath = dirPath .. "/page-" .. tostring(i) .. ".png";
     local same = page.file == filePath
+    local ok = true
     if page._bb then
       if page.modified or not same then
         logger.dbg("NW: Writing file", filePath);
-        page._bb:writePNG(filePath);
+        ok = writeAtomically(filePath, function(tmp) page._bb:writePNG(tmp) end)
       end
       -- Its spilled changes, read back into memory, are saved with it
-      if page.spill then
+      if ok and page.spill then
         os.remove(page.spill)
         page.spill = nil
       end
     elseif page.spill then
       logger.dbg("NW: Writing file", filePath);
-      copyFile(page.spill, filePath)
-      os.remove(page.spill)
-      page.spill = nil
+      ok = writeAtomically(filePath, function(tmp) assert(copyFile(page.spill, tmp)) end)
+      if ok then
+        os.remove(page.spill)
+        page.spill = nil
+      end
     elseif page.file and not same then
       logger.dbg("NW: Writing file", filePath);
-      copyFile(page.file, filePath)
+      ok = writeAtomically(filePath, function(tmp) assert(copyFile(page.file, tmp)) end)
     elseif not page.file then
       -- Never drawn on nor saved: a blank page keeps the numbering of the next ones
       local bb = self:blankBB()
-      bb:writePNG(filePath)
+      ok = writeAtomically(filePath, function(tmp) bb:writePNG(tmp) end)
       bb:free()
     end
-    page.file = filePath
-    page.modified = false
+    if ok then
+      page.file = filePath
+      page.modified = false
+    else
+      saved = false
+    end
     meta.pages[i] = {
       templatePath = page.templatePath,
       templateEnabled = page.templateEnabled
@@ -514,6 +584,7 @@ function NotesWidget:saveToDir(dirPath)
   end
   n_meta:saveSetting("notes", meta)
   n_meta:flush()
+  return saved
 end
 
 return NotesWidget
