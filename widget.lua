@@ -481,22 +481,26 @@ function NotesWidget:loadNotes(directory)
   self.currentPath = directory
   self:freePages()
   self.currentPage = nil
-  -- Pages counted, not loaded: each one is read when shown
-  local i = 1
-  while true do
-    local filename = directory .. "/page-" .. tostring(i) .. ".png"
-    if lfs.attributes(filename, "mode") ~= "file" then
-      break
+  -- Pages counted, not loaded: each one is read when shown. Every page file counts, up to the highest number: a
+  -- missing number is a blank page, and the pages after it stay
+  local last = 0
+  if lfs.attributes(directory, "mode") == "directory" then
+    for f in lfs.dir(directory) do
+      local n = tonumber(f:match("^page%-([1-9]%d*)%.png$"))
+      if n and n > last and lfs.attributes(directory .. "/" .. f, "mode") == "file" then
+        last = n
+      end
     end
-    logger.dbg("NW: filename", filename)
+  end
+  for i = 1, last do
+    local filename = directory .. "/page-" .. tostring(i) .. ".png"
     local meta = n_meta.data.notes.pages[i] or {}
     table.insert(self.pages, {
-      file = filename,
+      file = lfs.attributes(filename, "mode") == "file" and filename or nil,
       modified = false,
       templatePath = meta.templatePath,
       templateEnabled = meta.templateEnabled,
     })
-    i = i + 1
   end
   if #self.pages < 1 then
     self:newPage()
@@ -533,8 +537,18 @@ function NotesWidget:clearPage()
   self.pages[self.currentPage].modified = true
 end
 
+---@param page Page
+---@return boolean never drawn on, nor read from a file
+local function isBlank(page)
+  return not page.file and not page.spill and not page.modified
+end
+
 function NotesWidget:nextPage()
   if self.currentPage == #self.pages then
+    -- A blank last page: no other one after it
+    if isBlank(self.pages[self.currentPage]) then
+      return
+    end
     self:newPage();
   else
     self:goToPage(self.currentPage + 1)
@@ -557,8 +571,10 @@ function NotesWidget:setDirty(dimen)
   end);
 end
 
----Saves the notes to a directory: a page already there and not modified since is not written again. Each page is
----written through a temporary file, renamed once whole and synced. A page that could not be written stays modified.
+---Saves the notes to a directory: a page already there and not modified since is not written again, a page never
+---drawn on is not written, and a file a page was not read from is never overwritten, the page going to the next free
+---number instead. Each page is written through a temporary file, renamed once whole and synced. A page that could
+---not be written stays modified.
 ---@param dirPath string
 ---@return boolean every page saved
 function NotesWidget:saveToDir(dirPath)
@@ -573,44 +589,65 @@ function NotesWidget:saveToDir(dirPath)
   local meta = {
     pages = {}
   }
+  -- The highest page number in use, by a page in memory or a page file of the folder
+  local last = #self.pages
+  if lfs.attributes(dirPath, "mode") == "directory" then
+    for f in lfs.dir(dirPath) do
+      local n = tonumber(f:match("^page%-([1-9]%d*)%.png$"))
+      if n and n > last then
+        last = n
+      end
+    end
+  end
   local saved = true
   for i, page in ipairs(self.pages) do
-    local filePath = dirPath .. "/page-" .. tostring(i) .. ".png";
+    -- Its own file in this folder, else the file of its number
+    local filePath = page.file and page.file:match("^(.*)/[^/]*$") == dirPath and page.file
+      or dirPath .. "/page-" .. tostring(i) .. ".png"
     local same = page.file == filePath
     local ok = true
-    if page._bb then
-      if page.modified or not same then
-        logger.dbg("NW: Writing file", filePath);
-        ok = writeAtomically(filePath, function(tmp) page._bb:writePNG(tmp) end)
-      end
-      -- Its spilled changes, read back into memory, are saved with it
-      if ok and page.spill then
-        os.remove(page.spill)
-        page.spill = nil
-      end
-    elseif page.spill then
-      logger.dbg("NW: Writing file", filePath);
-      ok = writeAtomically(filePath, function(tmp) assert(copyFile(page.spill, tmp)) end)
-      if ok then
-        os.remove(page.spill)
-        page.spill = nil
-      end
-    elseif page.file and not same then
-      logger.dbg("NW: Writing file", filePath);
-      ok = writeAtomically(filePath, function(tmp) assert(copyFile(page.file, tmp)) end)
-    elseif not page.file then
-      -- Never drawn on nor saved: a blank page keeps the numbering of the next ones
-      local bb = self:blankBB()
-      ok = writeAtomically(filePath, function(tmp) bb:writePNG(tmp) end)
-      bb:free()
-    end
-    if ok then
-      page.file = filePath
-      page.modified = false
+    if isBlank(page) then
+      -- Never drawn on: not written, the loader shows a missing number as a blank page
+      logger.dbg("NW: Blank page not written", filePath)
     else
+      if not same and lfs.attributes(filePath, "mode") then
+        -- A file this page was not read from, written by someone else: kept, the page goes to the next free number
+        repeat
+          last = last + 1
+          filePath = dirPath .. "/page-" .. tostring(last) .. ".png"
+        until not lfs.attributes(filePath, "mode")
+        logger.warn("NW: page", i, "saved as", filePath, "another file holds its number")
+      end
+      if page._bb then
+        if page.modified or not same then
+          logger.dbg("NW: Writing file", filePath);
+          ok = writeAtomically(filePath, function(tmp) page._bb:writePNG(tmp) end)
+        end
+        -- Its spilled changes, read back into memory, are saved with it
+        if ok and page.spill then
+          os.remove(page.spill)
+          page.spill = nil
+        end
+      elseif page.spill then
+        logger.dbg("NW: Writing file", filePath);
+        ok = writeAtomically(filePath, function(tmp) assert(copyFile(page.spill, tmp)) end)
+        if ok then
+          os.remove(page.spill)
+          page.spill = nil
+        end
+      elseif not same then
+        logger.dbg("NW: Writing file", filePath);
+        ok = writeAtomically(filePath, function(tmp) assert(copyFile(page.file, tmp)) end)
+      end
+      if ok then
+        page.file = filePath
+        page.modified = false
+      end
+    end
+    if not ok then
       saved = false
     end
-    meta.pages[i] = {
+    meta.pages[tonumber(filePath:match("(%d+)%.png$"))] = {
       templatePath = page.templatePath,
       templateEnabled = page.templateEnabled
     }
