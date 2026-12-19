@@ -64,10 +64,12 @@ function Notes:init()
   self.notesWidget.useFingerAsEraser = self.config.use_finger_as_eraser
 
   self.layout = {}
-  self.width = self.width or math.floor(math.min(Screen:getWidth(), Screen:getHeight()) - self.margin * 2)
+  -- Width inside the frame, its margins and borders: the title bar, the buttons and the canvas
+  self.width = self.width or math.floor(math.min(Screen:getWidth(), Screen:getHeight())
+    - (self.margin + Size.border.window) * 2)
   self.name = "Notes";
   self.title_bar = TitleBar:new {
-    width = self.width - Size.border.window * 4,
+    width = self.width,
     with_bottom_line = true,
     title = T(_("Notes %1"), self.notesWidget:getPageName()),
     bottom_v_padding = 0,
@@ -121,10 +123,14 @@ function Notes:init()
     },
   }
 
+  -- The canvas fills the space left in the frame, under the title bar and the buttons, so the frame fits the screen
+  self.notesWidget:setCanvasSize(self.width, Screen:getHeight() - (self.margin + Size.border.window) * 2
+    - self.title_bar:getSize().h - options:getSize().h)
+
   self.dialog_frame = FrameContainer:new {
     radius = Size.radius.window,
     bordersize = Size.border.window,
-    width = self.width + Size.border.window * 2,
+    width = self.width + (self.margin + Size.border.window) * 2,
     padding = 0,
     margin = self.margin,
     background = Blitbuffer.COLOR_WHITE,

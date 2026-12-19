@@ -101,7 +101,7 @@ end
 
 function NotesWidget:init()
   logger.info("NotesWidget:init()")
-  -- Whole pixels: a page saved at this size loads back without any scaling
+  -- Until the plugin sizes the canvas to the space left under its title bar and buttons, setCanvasSize
   self.dimen = Geom:new {
     w = math.floor(Screen:getSize().w * 0.95),
     h = math.floor(Screen:getSize().h * 0.95),
@@ -123,6 +123,27 @@ end
 
 function NotesWidget:getSize()
   return self.dimen;
+end
+
+---Sizes the canvas, in whole pixels, and logs it. Pages in memory are unloaded, their changes spilled, and read again
+---when shown, never stretched: a smaller page padded, a larger one kept whole and shown cropped.
+---@param w integer
+---@param h integer
+function NotesWidget:setCanvasSize(w, h)
+  w, h = math.floor(w), math.floor(h)
+  if w == self.dimen.w and h == self.dimen.h then
+    return
+  end
+  logger.info("NW: canvas", w, "x", h)
+  for i in ipairs(self.pages) do
+    self:unloadPage(i)
+  end
+  for path, bb in pairs(TEMPLATES) do
+    bb:free()
+    TEMPLATES[path] = nil
+  end
+  self.dimen.w, self.dimen.h = w, h
+  self:setDirty()
 end
 
 function NotesWidget:paintTo(bb, x, y)
@@ -365,11 +386,14 @@ local function writeAtomically(path, write)
   return true
 end
 
----Blank page, transparent over its template
+---Blank page, transparent over its template, at the canvas size or at the given one
+---@param w integer|nil
+---@param h integer|nil
 ---@return BlitBuffer
-function NotesWidget:blankBB()
-  local bb = Blitbuffer.new(self.dimen.w, self.dimen.h, Blitbuffer.TYPE_BBRGB32);
-  bb:paintRectRGB32(0, 0, self.dimen.w, self.dimen.h, TRANSPARENT_ALPHA);
+function NotesWidget:blankBB(w, h)
+  w, h = w or self.dimen.w, h or self.dimen.h
+  local bb = Blitbuffer.new(w, h, Blitbuffer.TYPE_BBRGB32);
+  bb:paintRectRGB32(0, 0, w, h, TRANSPARENT_ALPHA);
   return bb
 end
 
@@ -382,7 +406,15 @@ function NotesWidget:loadPage(i)
     return page._bb
   end
   local source = page.spill or page.file
-  local bb = source and RenderImage:renderImageFile(source, false, self.dimen.w, self.dimen.h)
+  local bb = source and RenderImage:renderImageFile(source, false)
+  if bb and (bb:getWidth() < self.dimen.w or bb:getHeight() < self.dimen.h) then
+    -- Saved at another canvas size: kept as drawn, never stretched. Padded to the canvas where smaller; where larger,
+    -- kept whole, shown cropped, and saved back whole.
+    local fitted = self:blankBB(math.max(bb:getWidth(), self.dimen.w), math.max(bb:getHeight(), self.dimen.h))
+    fitted:blitFrom(bb, 0, 0, 0, 0, bb:getWidth(), bb:getHeight())
+    bb:free()
+    bb = fitted
+  end
   page._bb = bb or self:blankBB()
   return page._bb
 end
@@ -432,7 +464,6 @@ function NotesWidget:goToPage(i)
   end
   self.currentPage = i
   self.lastEvents = {}
-  self:loadPage(i)
   self:setDirty()
 end
 
@@ -496,7 +527,9 @@ function NotesWidget:getPageName()
 end
 
 function NotesWidget:clearPage()
-  self:loadPage(self.currentPage):paintRectRGB32(0, 0, self.dimen.w, self.dimen.h, TRANSPARENT_ALPHA);
+  -- The whole page, its part past the canvas included
+  local bb = self:loadPage(self.currentPage)
+  bb:paintRectRGB32(0, 0, bb:getWidth(), bb:getHeight(), TRANSPARENT_ALPHA);
   self.pages[self.currentPage].modified = true
 end
 
