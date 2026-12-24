@@ -31,6 +31,8 @@ local WHITE = Blitbuffer.colorFromString("#ffffff")
 local TRANSPARENT_ALPHA = Blitbuffer.colorFromString("#00000000")
 local PEN_BRUSH_SIZE = 3
 local ERASER_BRUSH_SIZE = PEN_BRUSH_SIZE * 3
+-- How far outside the canvas, in pixels, a stroke still follows its edge: the margin and the border of the frame
+local EDGE = 13
 
 ---@class Dimension
 ---@field x int
@@ -240,7 +242,16 @@ function NotesWidget:touchEventListener(tEvent, hook_params)
   local ty = tEvent.y - self.dimen.y;
   --- Boundary check
   if tx < 0 or tx > self.dimen.w or ty < 0 or ty > self.dimen.h then
-    return;
+    if not self.lastEvents[tEvent.slot] then
+      return;
+    end
+    if tx < -EDGE or tx > self.dimen.w + EDGE or ty < -EDGE or ty > self.dimen.h + EDGE then
+      self:leave(tEvent.slot)
+      return;
+    end
+    -- A finger following an edge wavers in and out of the canvas: just outside, it is still on the edge
+    tx = math.max(1, math.min(self.dimen.w - self.brushSize, tx))
+    ty = math.max(1, math.min(self.dimen.h - self.brushSize, ty))
   end
 
   tEvent.x = tx
@@ -253,7 +264,7 @@ function NotesWidget:touchEventListener(tEvent, hook_params)
 
   local bb = self:loadPage(self.currentPage);
   self.pages[self.currentPage].modified = true
-  if not prevTEvent then
+  if not prevTEvent or prevTEvent.left then
     bb:paintRectRGB32(tEvent.x, tEvent.y, self.brushSize, self.brushSize, self.penColor);
   else
     minX, minY = math.min(tEvent.x, prevTEvent.x), math.min(tEvent.y, prevTEvent.y)
@@ -285,6 +296,15 @@ function NotesWidget:touchEventListener(tEvent, hook_params)
   screenCoords.h = screenCoords.h + (self.brushSize * 2)
 
   self:setDirty(screenCoords)
+end
+
+---The contact of a slot is away from the canvas, outside it or under another window: when it comes back, it draws from
+---there, not in a line from where it left
+---@param slot integer
+function NotesWidget:leave(slot)
+  if self.lastEvents[slot] then
+    self.lastEvents[slot].left = true
+  end
 end
 
 ---The contact of a slot was lifted: its next event starts a new stroke
