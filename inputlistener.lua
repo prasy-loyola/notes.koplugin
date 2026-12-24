@@ -91,6 +91,7 @@ ToolSubType.PrintNames = {
 ---@field type TouchEventType
 ---@field toolType ToolType
 ---@field slot integer
+---@field id integer tracking id of the contact, the same for a whole stroke
 local TouchEvent = {}
 function TouchEvent:__tostring()
   return "ToolType:" .. ToolType.PrintNames[self.toolType] ..
@@ -108,17 +109,16 @@ function TouchEvent:new(o)
   return o
 end
 
----@param touchEvent TouchEvent
----@param hook_params any
-function noOpListener(touchEvent, hook_params)
-
+local function noOpListener()
 end
 
 ---@class InputListener
----@field listener fun(touchEvent: TouchEvent, hook_param: any)
+---@field listener fun(touchEvent: TouchEvent)
+---@field liftListener fun(slot: integer)
 ---@field screen
 local InputListener = {
   listener = noOpListener,
+  liftListener = noOpListener,
   screen = Screen
 }
 
@@ -128,29 +128,44 @@ InputListener.ToolType = ToolType
 
 ---This function needs to be called when the touch events need to be processed by the widget, normally when widget is displayed
 function InputListener:setupGestureDetector()
-  if not self.original_feedEvent then
-    self.original_feedEvent = Device.input.gesture_detector.feedEvent
+  if self.hook then
+    self.hook.active = true
+    return
   end
-
-  if self.original_feedEvent then
-    Device.input.gesture_detector.feedEvent = function(s, ev)
+  local gesture_detector = Device.input.gesture_detector
+  local hook = { active = true, original = gesture_detector.feedEvent }
+  hook.feedEvent = function(s, ev)
+    if hook.active then
       self:__feedEvent(ev);
-      return self.original_feedEvent(s, ev);
     end
+    return hook.original(s, ev);
   end
+  gesture_detector.feedEvent = hook.feedEvent
+  self.hook = hook
 end
 
 ---This function needs to be called when we no longer want to process the touch events
 function InputListener:cleanupGestureDetector()
-  if not self.original_feedEvent then
-    Device.input.gesture_detector.feedEvent = self.original_feedEvent
+  local hook = self.hook
+  if not hook then
+    return
+  end
+  hook.active = false
+  local gesture_detector = Device.input.gesture_detector
+  -- Put the original back, unless something else wrapped feedEvent after us:
+  -- then the hook stays in the chain, inactive, and is reused by the next setup
+  if gesture_detector.feedEvent == hook.feedEvent then
+    gesture_detector.feedEvent = hook.original
+    self.hook = nil
   end
 end
 
----Set the listener to receive the TouchEvents
+---Set the listener to receive the TouchEvents, and the one told when a contact is lifted
 ---@param listener fun(touchEvent: TouchEvent)
-function InputListener:setListener(listener)
+---@param liftListener fun(slot: integer)
+function InputListener:setListener(listener, liftListener)
   self.listener = listener
+  self.liftListener = liftListener or noOpListener
 end
 
 ---@param event Slot
@@ -198,28 +213,17 @@ function InputListener:createTouchEvent(event, time)
     time = event.timev,
     type = touchEventType,
     toolType = event.tool or ToolType.FINGER,
-    slot = event.slot
+    slot = event.slot,
+    id = event.id
   }
-end
-
-function print_objs(...)
-  local args = { ... }
-  local printResult = ""
-  for i, ev in ipairs(args) do
-    if not printResult == "" then
-      printResult = printResult .. "\n"
-    end
-    for k, v in pairs(ev) do
-      printResult = printResult .. k .. ':' .. v .. ' '
-    end
-  end
-  return printResult
 end
 
 function InputListener:__feedEvent(events)
   for _, ev in ipairs(events) do
     if ev["id"] == -1 then
-      logger.dbg("NW: Ignoring ev: " .. print_objs(ev))
+      -- The contact of this slot was lifted: its stroke ends here
+      logger.dbg("NW: Lifted ev:", ev)
+      self.liftListener(ev.slot)
     else
       --- if the ev.id is not the same as the eraser_id but subtool is set as eraser
       --- that means the subtool is not cleared yet
@@ -227,11 +231,11 @@ function InputListener:__feedEvent(events)
         Device.input:setCurrentMtSlotChecked("subtool", nil)
         ev.subtool = nil
       end
-      logger.dbg('NW: Processing ev:' .. print_objs(ev))
+      logger.dbg("NW: Processing ev:", ev)
       local touchEvent = self:createTouchEvent(ev);
       if touchEvent then
-        logger.dbg("NW: TouchEvent", tostring(touchEvent))
-        self.listener(touchEvent, hook_params)
+        logger.dbg("NW: TouchEvent", touchEvent)
+        self.listener(touchEvent)
       end
     end
   end
@@ -252,7 +256,7 @@ function InputListener:eventAdjustmentHook(input, event, hook_params)
       logger.dbg("NW: Setting subtool as Eraser")
       Device.input:setCurrentMtSlotChecked("subtool", ToolSubType.ERASER)
       self.eraser_id = self.current_tracking_id
-      logger.dbg("NW: eraser_id:" .. self.eraser_id)
+      logger.dbg("NW: eraser_id:", self.eraser_id)
     end
   end
 end
