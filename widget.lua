@@ -547,8 +547,15 @@ function NotesWidget:loadPage(i)
   if page._bb then
     return page._bb
   end
-  local source = page.spill or page.file
-  local bb = source and RenderImage:renderImageFile(source, false)
+  local bb = page.spill and RenderImage:renderImageFile(page.spill, false)
+  if not bb and page.file then
+    bb = RenderImage:renderImageFile(page.file, false)
+    if not bb then
+      -- Shown blank, its file left alone: once drawn on, the page goes to the next free number
+      logger.err("NW: could not read", page.file)
+      page.file = nil
+    end
+  end
   if bb and (bb:getType() ~= Blitbuffer.TYPE_BBRGB32
       or bb:getWidth() < self.dimen.w or bb:getHeight() < self.dimen.h) then
     -- Always an RGB32 page: an emptied page is saved as a grey PNG and read back as a grey buffer, where the
