@@ -549,7 +549,10 @@ function NotesWidget:loadPage(i)
   end
   local source = page.spill or page.file
   local bb = source and RenderImage:renderImageFile(source, false)
-  if bb and (bb:getWidth() < self.dimen.w or bb:getHeight() < self.dimen.h) then
+  if bb and (bb:getType() ~= Blitbuffer.TYPE_BBRGB32
+      or bb:getWidth() < self.dimen.w or bb:getHeight() < self.dimen.h) then
+    -- Always an RGB32 page: an emptied page is saved as a grey PNG and read back as a grey buffer, where the
+    -- transparent paint of the eraser and of a clear comes out opaque black.
     -- Saved at another canvas size: kept as drawn, never stretched. Padded to the canvas where smaller; where larger,
     -- kept whole, shown cropped, and saved back whole.
     local fitted = self:blankBB(math.max(bb:getWidth(), self.dimen.w), math.max(bb:getHeight(), self.dimen.h))
