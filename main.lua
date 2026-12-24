@@ -14,6 +14,7 @@ local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
 local IconButton = require("ui/widget/iconbutton")
+local InfoMessage = require("ui/widget/infomessage")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local Size = require("ui/size")
 local _ = require("gettext")
@@ -24,6 +25,8 @@ local DataStorage = require("datastorage")
 local NotesWidget = require("./widget")
 local InputListener = require("./inputlistener")
 local home_dir = nil
+-- Input:registerEventAdjustHook chains hooks: registered once per run, not once per file browser or reader instance
+local event_adjust_hook_registered = false
 local ffiutil = require("ffi/util")
 local T = ffiutil.template
 
@@ -61,12 +64,14 @@ function Notes:init()
   self.notesWidget.useFingerAsEraser = self.config.use_finger_as_eraser
 
   self.layout = {}
-  self.width = self.width or math.floor(math.min(Screen:getWidth(), Screen:getHeight()) - self.margin * 2)
+  -- Width inside the frame, its margins and borders: the title bar, the buttons and the canvas
+  self.width = self.width or math.floor(math.min(Screen:getWidth(), Screen:getHeight())
+    - (self.margin + Size.border.window) * 2)
   self.name = "Notes";
   self.title_bar = TitleBar:new {
-    width = self.width - Size.border.window * 4,
+    width = self.width,
     with_bottom_line = true,
-    title = _("Notes " .. self.notesWidget:getPageName()),
+    title = T(_("Notes %1"), self.notesWidget:getPageName()),
     bottom_v_padding = 0,
     show_parent = self,
     right_icon = "close",
@@ -83,7 +88,7 @@ function Notes:init()
       icon = "chevron.left",
       callback = function()
         self.notesWidget:prevPage();
-        self.title_bar:setTitle(_("Notes " .. self.notesWidget:getPageName()));
+        self:updateTitle();
       end
     },
     IconButton:new {
@@ -91,7 +96,7 @@ function Notes:init()
       icon = "chevron.right",
       callback = function()
         self.notesWidget:nextPage();
-        self.title_bar:setTitle(_("Notes " .. self.notesWidget:getPageName()));
+        self:updateTitle();
       end
     },
     IconButton:new {
@@ -118,10 +123,14 @@ function Notes:init()
     },
   }
 
+  -- The canvas fills the space left in the frame, under the title bar and the buttons, so the frame fits the screen
+  self.notesWidget:setCanvasSize(self.width, Screen:getHeight() - (self.margin + Size.border.window) * 2
+    - self.title_bar:getSize().h - options:getSize().h)
+
   self.dialog_frame = FrameContainer:new {
     radius = Size.radius.window,
     bordersize = Size.border.window,
-    width = self.width + Size.border.window * 2,
+    width = self.width + (self.margin + Size.border.window) * 2,
     padding = 0,
     margin = self.margin,
     background = Blitbuffer.COLOR_WHITE,
@@ -137,18 +146,32 @@ function Notes:init()
 
   self.ui.menu:registerToMainMenu(self)
 
-  Input:registerEventAdjustHook(
-    function(input, event, hook_params)
-      InputListener:eventAdjustmentHook(input, event, hook_params)
-    end,
-    { name = "InputListener Hook Params" });
+  if not event_adjust_hook_registered then
+    event_adjust_hook_registered = true
+    Input:registerEventAdjustHook(
+      function(input, event, hook_params)
+        InputListener:eventAdjustmentHook(input, event, hook_params)
+      end,
+      { name = "InputListener Hook Params" });
+  end
 
-  InputListener:setListener(function(event, hook_params)
-    self.notesWidget:touchEventListener(event, hook_params)
+  InputListener:setListener(function(event)
+    -- A menu, a dialog or any window shown above the notes gets the touch, not the canvas below it
+    if UIManager:getTopmostVisibleWidget() ~= self.dialog_frame then
+      self.notesWidget:leave(event.slot)
+      return
+    end
+    self.notesWidget:touchEventListener(event)
+  end, function(slot)
+    self.notesWidget:endStroke(slot)
   end);
   logger.dbg("Notes:init registerd EventAdjustHook");
 
   logger.dbg("***********************Notes:init ***********************************");
+end
+
+function Notes:updateTitle()
+  self.title_bar:setTitle(T(_("Notes %1"), self.notesWidget:getPageName()))
 end
 
 function Notes:onClose()
@@ -170,6 +193,7 @@ function Notes:onNotesStart()
     self.currentPath = self.config.last_opened_dir
     self.notesWidget:loadNotes(self.currentPath);
   end
+  self:updateTitle();
   UIManager:show(self.notesWidget);
   UIManager:show(self.dialog_frame);
   UIManager:setDirty("ui", "full");
@@ -303,6 +327,7 @@ function Notes:getLoadNotesDialog(dialog)
         self.currentPath = dirPath;
         self.notesWidget.isRunning = true;
         self.notesWidget:loadNotes(self.currentPath);
+        self:updateTitle();
         self.config.last_opened_dir = self.currentPath;
         self:saveSetting()
       end,
@@ -311,6 +336,14 @@ function Notes:getLoadNotesDialog(dialog)
       end
     }
     UIManager:show(path_chooser)
+  end
+end
+
+---Saves the notes to a folder by hand, and says so when a page could not be written
+---@param dirPath string
+function Notes:saveByHand(dirPath)
+  if not self.notesWidget:saveToDir(dirPath) then
+    UIManager:show(InfoMessage:new { text = _("Some pages could not be saved.") })
   end
 end
 
@@ -323,7 +356,7 @@ function Notes:showMenu()
         UIManager:close(dialog)
         logger.dbg("NW: Saving");
         if self.currentPath then
-          self.notesWidget:saveToDir(self.currentPath);
+          self:saveByHand(self.currentPath);
         else
           self.notesWidget.isRunning = false;
           local path_chooser = PathChooser:new {
@@ -333,7 +366,7 @@ function Notes:showMenu()
               logger.dbg("NW: Selected folder ", dirPath);
               self.currentPath = dirPath;
               self.notesWidget.isRunning = true;
-              self.notesWidget:saveToDir(self.currentPath);
+              self:saveByHand(self.currentPath);
               self.config.last_opened_dir = self.currentPath;
               self:saveSetting()
             end,
